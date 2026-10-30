@@ -828,6 +828,7 @@ int loadsnes(int rom) {
          rom_type_header == 0x15 || rom_type_header == 0x1a);
     core_backup_size = ram_size == 0 ? 0 : ((1 << ram_size) << 10);
     if (core_backup_size > 0) {
+        memset((uint8_t *)0x700000, 0, core_backup_size);              // clear BSRAM
         backup_load(core_backup_name, core_backup_size);
     }
 
@@ -1447,6 +1448,15 @@ int main() {
         // message("Cannot open option file",1);
     }
 
+    enum {
+        MENU_LOAD_ROM,
+#if ENABLE_CORE_MENU
+        MENU_SELECT_CORE,
+#endif
+        MENU_OPTIONS,
+        MENU_COUNT
+    };
+
     for (;;) {
         // main menu
         clear();
@@ -1465,10 +1475,16 @@ int main() {
 
         cursor(2, 12);
         print("1) Load ROM from SD card\n");
+#if ENABLE_CORE_MENU
         cursor(2, 13);
         print("2) Select core\n");
-        cursor(2, 14);
+#endif
+        cursor(2, 12 + MENU_OPTIONS);
+#if ENABLE_CORE_MENU
         print("3) Options\n");
+#else
+        print("2) Options\n");
+#endif
         // cursor(2, 15);
         // print("4) Verify core\n");
         cursor(2, 16);
@@ -1479,22 +1495,22 @@ int main() {
 
         int choice = 0;
         for (;;) {
-            int r = joy_choice(12, 3, &choice, OSD_KEY_CODE);
+            int r = joy_choice(12, MENU_COUNT, &choice, OSD_KEY_CODE);
             if (r == 1) break;
         }
 
-        if (choice == 0) {
+        if (choice == MENU_LOAD_ROM) {
             int rom;
             delay(300);
             menu_loadrom(&rom);
-        } else if (choice == 1) {
+#if ENABLE_CORE_MENU
+        } else if (choice == MENU_SELECT_CORE) {
             menu_select_core(0);
-        } else if (choice == 2) {
+#endif
+        } else if (choice == MENU_OPTIONS) {
             delay(300);
             menu_options();
             continue;
-        } else if (choice == 3) {
-            menu_select_core(1);
         }
     }
 }

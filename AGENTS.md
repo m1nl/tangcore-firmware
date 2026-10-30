@@ -1,5 +1,13 @@
 # Firmware save handling
 
+## Core menu build option
+
+`ENABLE_CORE_MENU` defaults to `1` in the Makefile. Build with
+`make -B ENABLE_CORE_MENU=0` to hide the main menu's Select core entry, or
+`make -B ENABLE_CORE_MENU=1` to enable it again. Run these commands from this
+directory; `-B` ensures the changed compiler option is applied to existing objects.
+With the entry hidden, Options becomes item 2 and navigation uses two entries.
+
 Build with `make -C firmware`; run host fault-injection tests with
 `make -C firmware test` (Python 3 and GCC). The tests exercise the production
 backup and SD routines with mock file/card I/O, plus the actual FatFs disk adapter.

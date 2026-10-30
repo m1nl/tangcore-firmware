@@ -13,6 +13,9 @@ OBJDUMP = $(RISCV)-objdump
 CFLAGS  = -Wall -Os -mabi=ilp32 -march=rv32i -ffreestanding
 BACKUP_MAX_SIZE ?= 131072
 CFLAGS += -DBACKUP_MAX_SIZE=$(BACKUP_MAX_SIZE)
+# Set to 0 to hide the Select core entry from the main menu.
+ENABLE_CORE_MENU ?= 0
+CFLAGS += -DENABLE_CORE_MENU=$(ENABLE_CORE_MENU)
 LFLAGS  = -mabi=ilp32 -march=rv32i -Wl,--build-id=none,-Bstatic,-T,baremetal.ld,--strip-debug -nostdlib
 LIBS    = -lgcc
 

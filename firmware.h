@@ -3,6 +3,10 @@
 
 #define ROM_READ_CHUNK (64 * 1024)
 
+#ifndef ENABLE_CORE_MENU
+#define ENABLE_CORE_MENU 0
+#endif
+
 // Load backup file content into SNES BSRAM. A missing file starts with zero-filled RAM.
 // name: save file name (.srm)
 // size: in bytes
