@@ -1122,9 +1122,9 @@ int loadmd(int rom) {
         status("Cannot open file");
         return 1;
     }
-    if (!f_size(&f) || f_size(&f) > 0x400000 || (f_size(&f) & 1)) {
+    if (!f_size(&f) || f_size(&f) > 0x800000 || (f_size(&f) & 1)) {
         f_close(&f);
-        status("Need even size up to 4 MiB");
+        status("Need even size up to 8 MiB");
         return 1;
     }
     unsigned int size = f_size(&f), left = size;
