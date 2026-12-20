@@ -1099,73 +1099,88 @@ loadgba_end:
 }
 
 
-// load a MD/Genesis rom file.
+// SERV address bit 22 selects SDRAM bank 2 while a ROM load is active.
+static volatile uint32_t *const md_wram = (volatile uint32_t *)0x400000;
+
+// Load a Mega Drive/Genesis ROM.
 // return 0 if successful
 int loadmd(int rom) {
     FIL f;
-    int r = 1;
-    strncpy(load_fname, pwd, 1024);
-    strncat(load_fname, "/", 1024);
-    strncat(load_fname, file_names[rom], 1024);
-
-    DEBUG("loadmd start\n");
-
-    // check extension .sfc or .smc
-    char *p = strcasestr(file_names[rom], ".bin");
-    if (p == NULL) {
-        status("Only .bin supported");
-        goto loadmd_end;
+    char *name = file_names[rom];
+    const char *ext = strrchr(name, '.');
+    if (!ext || ext == name ||
+        (strcasecmp(ext, ".bin") && strcasecmp(ext, ".md") && strcasecmp(ext, ".gen")) ||
+        strlen(pwd) + strlen(name) + 2 > sizeof load_fname) {
+        status("Need .bin, .md or .gen");
+        return 1;
     }
-
-    // initiaze sd again to be sure
+    strcpy(load_fname, pwd);
+    strcat(load_fname, "/");
+    strcat(load_fname, name);
     if (sd_init() != 0) return 99;
-
-    r = f_open(&f, load_fname, FA_READ);
-    if (r) {
+    if (f_open(&f, load_fname, FA_READ) != FR_OK) {
         status("Cannot open file");
-        goto loadmd_end;
+        return 1;
     }
-    unsigned int off = 0, br, total = 0;
-    unsigned int size = file_sizes[rom];
-
-    // load actual ROM
-    core_ctrl(1);		// enable game loading, this resets the core
+    if (!f_size(&f) || f_size(&f) > 0x400000 || (f_size(&f) & 1)) {
+        f_close(&f);
+        status("Need even size up to 4 MiB");
+        return 1;
+    }
+    unsigned int size = f_size(&f), left = size;
+    unsigned int fm_port0 = 0;
     core_running = false;
-
-    // Send rom content to core
-    if ((r = f_lseek(&f, off)) != FR_OK) {
-        status("Seek failure");
-        goto loadmd_close_file;
+    core_ctrl(1);
+    while (left) {
+        // Buffer the header once. Stream all other complete sectors directly.
+        bool first = left == size;
+        bool direct = !first && left >= FF_MAX_SS;
+        unsigned int count = left < ROM_READ_CHUNK ? left : ROM_READ_CHUNK;
+        unsigned int actual = 0;
+        if (first && count > FF_MAX_SS) count = FF_MAX_SS;
+        if (direct) count -= count % FF_MAX_SS;
+        void *dest = direct ? reg_romload_stream : load_buf;
+        if (f_read(&f, dest, count, &actual) != FR_OK || actual != count)
+            break;
+        if (first && count >= 0x18b) {
+            // MiSTer fmbusy_quirk for Hellfire, Daisenpu/Twin Hawk and Tecmo World Cup.
+            const char *id = load_buf + 0x183;
+            fm_port0 = !memcmp(id, "T-35036 ", 8) || !memcmp(id, "T-25073 ", 8) ||
+                       !memcmp(id, "MK-1137-", 8) || !memcmp(id, "G-4034  ", 8) ||
+                       !memcmp(id, "T-44016 ", 8) || !memcmp(id, "T-44023 ", 8);
+        }
+        if (!direct) {
+            // Pad the last 16-bit word if it doesn't fill the 32-bit data port.
+            for (unsigned int i = 0; i < count; i += 4) {
+                const uint8_t *p = (const uint8_t *)load_buf + i;
+                uint32_t high = i + 2 < count ?
+                    ((uint32_t)p[2] << 16 | (uint32_t)p[3] << 24) : 0xffff0000u;
+                core_data(p[0] | ((uint32_t)p[1] << 8) | high);
+            }
+        }
+        left -= count;
+        unsigned int total = size - left;
+        status("");
+        printf("%d/%dK [", total >> 10, size >> 10);
+        for (unsigned int i = 1; i <= 16; ++i)
+            putchar(16 * total >= i * size ? '#' : '-');
+        putchar(']');
     }
-    do {
-        if ((r = f_read(&f, load_buf, 1024, &br)) != FR_OK)
-            break;
-        if (br % 4 != 0) {
-            uart_printf("WARNING: file size is not multiple of 4, br=%d\n", br);
-            break;
-        }
-        for (int i = 0; i < br; i += 4) {
-            uint32_t *w = (uint32_t *)(load_buf + i);
-            core_data(*w);				// send actual ROM data
-        }
-        total += br;
-        if ((total & 0xfff) == 0) {	// display progress every 4KB
-            status("");
-            printf("%d/%dK", total >> 10, size >> 10);
-        }
-    } while (br == 1024);
-
-    DEBUG("loadmd: %d bytes\n", total);
-    status("Success");
+    if (f_close(&f) != FR_OK || left) {
+        core_ctrl(2); // Abort and hold the console in reset until the next complete load.
+        status("ROM read failed");
+        return 1;
+    }
+    // Keep the console in reset until all 64 KiB of work RAM are clear.
+    for (unsigned int i = 0; i < 65536 / sizeof *md_wram; ++i) md_wram[i] = 0;
+    // Mirror 64 KiB pages at the next power of two, as in MiSTer.
+    unsigned int span = 0x10000;
+    while (span < size) span <<= 1;
+    unsigned int rom_mask = (span - 1) >> 16;
+    core_ctrl((rom_mask << 8) | (fm_port0 << 2));
     core_running = true;
-
-    overlay(0);		// turn off OSD
-
-loadmd_close_file:
-    core_ctrl(0);   // turn off game loading, this starts the core
-    f_close(&f);
-loadmd_end:
-    return r;
+    overlay(0);
+    return 0;
 }
 
 // Use bounded paths and keep names valid when adding recovery suffixes.
@@ -1460,18 +1475,20 @@ int main() {
     for (;;) {
         // main menu
         clear();
-        cursor(2, 10);
-        //     01234567890123456789012345678901
-        if (CORE_ID == 1)
-            print("=== Welcome to NESTang ===");
-        else if (CORE_ID == 2)
-            print("~~~ Welcome to SNESTang ~~~");
-        else if (CORE_ID == 3)
-            print("### Welcome to GBATang ###");
-        else if (CORE_ID == 4)
-            print("@@@ Welcome to MDTang @@@");
+        const char *welcome;
+        if (CORE_ID == CORE_NES)
+            welcome = "=== Welcome to NESTang ===";
+        else if (CORE_ID == CORE_SNES)
+            welcome = "~~~ Welcome to SNESTang ~~~";
+        else if (CORE_ID == CORE_GBA)
+            welcome = "### Welcome to GBATang ###";
+        else if (CORE_ID == CORE_MD)
+            welcome = "*** Welcome to MegaIce ***";
         else
-            print("--- Welcome to New Core ---");
+            welcome = "--- Welcome to New Core ---";
+
+        cursor((32 - strlen(welcome)) / 2, 10);
+        print(welcome);
 
         cursor(2, 12);
         print("1) Load ROM from SD card\n");
