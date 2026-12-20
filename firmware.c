@@ -226,18 +226,24 @@ int file_dir[PAGESIZE];
 int file_sizes[PAGESIZE];
 int file_len;		// number of files on this page
 
-// starting from `start`, load `len` file names into file_names, 
-// file_dir. 
-// `*count` is set to number of all valid entries and `file_len` is
-// set to valid entries on this page.
-// `filter` when non-null is a function that takes a file name and returns true if the file is
-// to be included in the list.
-// return: 0 if successful
-int load_dir(char *dir, int start, int len, int *count, bool (*filter)(char *)) {
-    DEBUG("load_dir: %s, start=%d, len=%d\n", dir, start, len);
-    int cnt = 0;
+// Folders first, then names in case-insensitive alphabetical order.
+static int compare_entry(const FILINFO *entry, int is_dir, const char *name) {
+    int group = is_dir - (entry->fattrib & AM_DIR);
+    if (group) return group;
+    int cmp = strcasecmp(entry->fname, name);
+    return cmp ? cmp : strcmp(entry->fname, name);
+}
+
+// Keep only the nearest page on the requested side of the current page.
+// This avoids a directory size limit and reads the directory just once.
+int load_dir(char *dir, int page, int previous, int *count, bool (*filter)(char *)) {
+    static FILINFO slots[PAGESIZE + 1];
+    FILINFO *sorted[PAGESIZE], *entry = &slots[0];
+    bool backwards = page < previous && page != 0;
+    int edge = page > previous ? file_len - 1 : 0;
+    int capacity = page ? PAGESIZE : PAGESIZE - 1;
+    int n = 0, cnt = 1; // Include the navigation row on page zero.
     DIR d;
-    file_len = 0;
     // initiaze sd again to be sure
     int init_ok = 0;
     for (int i = 0; i <= 10; i++)
@@ -250,40 +256,48 @@ int load_dir(char *dir, int start, int len, int *count, bool (*filter)(char *)) 
     if (f_opendir(&d, dir) != 0) {
         return -1;
     }
-    // an entry to return to parent dir or main menu 
-    int is_root = dir[1] == '\0';
-    if (start == 0 && len > 0) {
-        if (is_root) {
-            strncpy(file_names[0], "<< Return to main menu", 256);
-            file_dir[0] = 0;
-        } else {
-            strncpy(file_names[0], "..", 256);
-            file_dir[0] = 1;
-        }
-        file_len++;
-    }
-    cnt++;
-
-    // generate all file entries
-    FILINFO fno;
-    while (f_readdir(&d, &fno) == FR_OK) {
-        if (fno.fname[0] == 0)
-            break;
-        if ((fno.fattrib & AM_HID) || (fno.fattrib & AM_SYS))
-             // skip hidden and system files
-            continue;
-        if (filter && !filter(fno.fname))
-            continue;
-        if (cnt >= start && file_len < len) {
-            strncpy(file_names[file_len], fno.fname, 256);
-            file_dir[file_len] = fno.fattrib & AM_DIR;
-            file_sizes[file_len] = fno.fsize;
-            file_len++;
-//            DEBUG("%s\n", fno.fname);
-        }
+    while (f_readdir(&d, entry) == FR_OK && entry->fname[0]) {
+        if (entry->fattrib & (AM_HID | AM_SYS)) continue;
+        if (filter && !filter(entry->fname)) continue;
         cnt++;
+        if (page) {
+            int cmp = compare_entry(entry, file_dir[edge], file_names[edge]);
+            // On redraw include the current page's first entry.
+            if (backwards ? cmp >= 0 : cmp < 0 || (cmp == 0 && page != previous))
+                continue;
+        }
+
+        // Insert pointers so long names and their metadata stay together.
+        int pos = n;
+        while (pos > 0) {
+            FILINFO *other = sorted[pos - 1];
+            int cmp = compare_entry(entry, other->fattrib & AM_DIR, other->fname);
+            if (backwards ? cmp <= 0 : cmp >= 0) break;
+            pos--;
+        }
+        if (pos == capacity) continue;
+        FILINFO *spare = n < capacity ? &slots[n + 1] : sorted[n - 1];
+        if (n < capacity) n++;
+        for (int i = n - 1; i > pos; i--) sorted[i] = sorted[i - 1];
+        sorted[pos] = entry;
+        entry = spare;
     }
     f_closedir(&d);
+
+    file_len = 0;
+    if (!page) {
+        bool root = dir[1] == '\0';
+        strcpy(file_names[0], root ? "<< Return to main menu" : "..");
+        file_dir[0] = !root;
+        file_sizes[0] = 0;
+        file_len++;
+    }
+    for (int i = 0; i < n; i++) {
+        FILINFO *item = sorted[backwards ? n - 1 - i : i];
+        strcpy(file_names[file_len], item->fname);
+        file_dir[file_len] = item->fattrib & AM_DIR;
+        file_sizes[file_len++] = item->fsize;
+    }
     *count = cnt;
     DEBUG("load_dir: count=%d\n", cnt);
     return 0;
@@ -292,13 +306,14 @@ int load_dir(char *dir, int start, int len, int *count, bool (*filter)(char *)) 
 // return 0: user chose a ROM (*choice), 1: no choice made, -1: error
 // file chosen: pwd / file_name[*choice]
 int menu_loadrom(int *choice) {
-    int page = 0, pages, total;
+    int page = 0, previous = 0, pages, total;
     int active = 0;
     pwd[0] = '/';
     pwd[1] = '\0';
     while (1) {
         clear();
-        int r = load_dir(pwd, page*PAGESIZE, PAGESIZE, &total, NULL);
+        int r = load_dir(pwd, page, previous, &total, NULL);
+        previous = page;
         if (r == 0) {
             pages = (total+PAGESIZE-1) / PAGESIZE;
             status("Page ");
@@ -565,7 +580,7 @@ bool filter_cores(char *fname) {
 
 void menu_select_core(int verify) {
     int total, choice = 0, draw=1;
-    int r = load_dir("/cores", 0, PAGESIZE, &total, filter_cores);
+    int r = load_dir("/cores", 0, 0, &total, filter_cores);
     if (r != 0) {
         clear();
         message("Need .bin in /cores", 1);
