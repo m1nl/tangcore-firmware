@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests of production backup and SD routines with fault-injecting I/O."""
+"""Host tests of production backup, SD and OSD routines with mock I/O."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,11 +11,14 @@ crc = source[source.index('uint16_t gen_crc16('):source.index('\n    return crc;
 spi = (root / 'spi_sd.c').read_text()
 # Substitute only the MMIO SPI primitives; retain command/block/write logic.
 spi = '#include "sd_test.h"\n' + spi[spi.index('void spi_readblock('):]
+picorv32 = (root / 'picorv32.c').read_text()
+joy = picorv32[picorv32.index('void joy_get('):picorv32.index('void core_ctrl(')]
 with tempfile.TemporaryDirectory(prefix='snestang-firmware-tests-') as build:
     out = Path(build)
     (out / 'backup_under_test.h').write_text(backup + '\n' + crc)
     (out / 'sd_under_test.h').write_text(spi)
-    for name in ('backup', 'sd', 'disk'):
+    (out / 'joy_under_test.h').write_text(joy)
+    for name in ('backup', 'sd', 'disk', 'joy'):
         exe = out / name
         subprocess.run(['gcc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                         '-Wno-unused-parameter', '-I', str(out), '-I', str(root / 'tests'),

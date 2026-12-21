@@ -195,6 +195,7 @@ void backup_process();
 // (R L X A RT LT DN UP START SELECT Y B)
 // overlay_key_code: 0x84 for SELECT&RIGHT, 0xC for SELECT&START, 0x804 for SELECT/RB
 int joy_choice(int start_line, int len, int *active, int overlay_key_code) {
+   static enum { READY, SELECT_HELD, TOGGLED } hotkey_state;
    if (*active < 0 || *active >= len)
       *active = 0;
    int joy1, joy2;
@@ -204,17 +205,22 @@ int joy_choice(int start_line, int len, int *active, int overlay_key_code) {
    joy_get(&joy1, &joy2);
    // DEBUG("joy_choice: joy1=%x, joy2=%x\n", joy1, joy2);
 
-   if ((joy1 == overlay_key_code) || (joy2 == overlay_key_code)) {
+   // Select can arrive before the full shortcut. Consume the gesture until
+   // both pads are idle, even if Select is released before Right.
+   if (!(joy1 | joy2)) {
+      hotkey_state = READY;
+   } else if (hotkey_state != TOGGLED &&
+              (joy1 == overlay_key_code || joy2 == overlay_key_code)) {
       overlay(!overlay_status());    // toggle OSD
-      delay(300);
+      hotkey_state = TOGGLED;
+   } else if (hotkey_state == READY && ((joy1 | joy2) & 0x04)) {
+      hotkey_state = SELECT_HELD;
    }
 
    backup_process();                // saves backup every 10 seconds
 
-   if (!overlay_status()) {         // stop responding when OSD is off
-      // DEBUG("joy_choice: overlay off\n");
+   if (!overlay_status() || hotkey_state != READY)
       return 0;
-   }
 
    if ((joy1 & 0x10) || (joy2 & 0x10)) {
       if (*active > 0) (*active)--;
