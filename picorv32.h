@@ -59,6 +59,8 @@ extern void joy_get(int *joy1, int *joy2);
 // this returns immediately
 // 0: no choice from user, 1: user chose *active, 2: next page, 3: previous page
 extern int joy_choice(int start_line, int len, int *active, int osd_key_code);
+// Leave a blank line before item gap (zero-based). Only selectable items count toward len.
+extern int joy_choice_with_gap(int start_line, int len, int *active, int osd_key_code, int gap);
 
 // SD card access
 extern int sd_init();   /* Return 0 on success, non-zero on failure */

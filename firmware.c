@@ -14,6 +14,7 @@ uint32_t CORE_ID;
 #define CORE_SNES 2
 #define CORE_GBA 3
 #define CORE_MD 4
+#define SNES_CTRL_GSU_TURBO (1u << 1)
 
 #define OPTION_FILE "/tangcores.ini"
 #define OPTION_INVALID 2
@@ -27,6 +28,7 @@ volatile uint8_t *SNES_BSRAM = (volatile uint8_t *)0x700000;
 int option_osd_key = OPTION_OSD_KEY_SELECT_RIGHT;
 #define OSD_KEY_CODE (option_osd_key == OPTION_OSD_KEY_SELECT_START ? 0xC : 0x84)
 bool option_backup_bsram = false;
+bool option_gsu_turbo = false;
 
 bool core_running;
 
@@ -99,6 +101,8 @@ int load_option()  {
                 option_backup_bsram = true;
             else
                 option_backup_bsram = false;
+        } else if (strcmp(key, "gsu_turbo") == 0) {
+            option_gsu_turbo = strcasecmp(value, "true") == 0;
         } else {
             // just ignore unknown keys
         }
@@ -117,24 +121,12 @@ int save_option() {
         message("f_open failed",1);
         return 1;
     }
-    if (f_puts("osd_key=", &f) < 0) {
-        message("f_puts failed",1);
-        goto save_options_close;
-    }
-    if (option_osd_key == OPTION_OSD_KEY_SELECT_START)
-        f_puts("1\n", &f);
-    else
-        f_puts("2\n", &f);
-    
-    f_puts("backup_bsram=", &f);
-    if (option_backup_bsram)
-        f_puts("true\n", &f);
-    else
-        f_puts("false\n", &f);
-        
-save_options_close:
-    f_close(&f);
-    // hide snestang.ini in dir list
+    bool failed = f_puts(option_osd_key == OPTION_OSD_KEY_SELECT_START ? "osd_key=1\n" : "osd_key=2\n", &f) < 0 ||
+                  f_puts(option_backup_bsram ? "backup_bsram=true\n" : "backup_bsram=false\n", &f) < 0 ||
+                  f_puts(option_gsu_turbo ? "gsu_turbo=true\n" : "gsu_turbo=false\n", &f) < 0;
+    if (f_close(&f) != FR_OK || failed)
+        return 1;
+    // Hide the options file in the directory list.
     f_chmod(OPTION_FILE, AM_HID, AM_HID);
     return 0;
 }
@@ -666,23 +658,32 @@ void menu_options() {
             print("Yes");
         else
             print("No");
+        if (CORE_ID == CORE_SNES) {
+            cursor(2, 16);
+            print("GSU Turbo:");
+            cursor(16, 16);
+            print(option_gsu_turbo ? "Yes" : "No");
+        }
 
         delay(300);
 
         for (;;) {
-            if (joy_choice(12, 4, &choice, OSD_KEY_CODE) == 1) {
+            if (joy_choice_with_gap(12, CORE_ID == CORE_SNES ? 4 : 3, &choice, OSD_KEY_CODE, 1) == 1) {
                 if (choice == 0) {
                     return;
-                } else if (choice == 1) {
-                    // nothing
                 } else {
-                    if (choice == 2) {
+                    if (choice == 1) {
                         if (option_osd_key == OPTION_OSD_KEY_SELECT_START)
                             option_osd_key = OPTION_OSD_KEY_SELECT_RIGHT;
                         else
                             option_osd_key = OPTION_OSD_KEY_SELECT_START;
-                    } else if (choice == 3) {
+                    } else if (choice == 2) {
                         option_backup_bsram = !option_backup_bsram;
+                    } else if (choice == 3) {
+                        option_gsu_turbo = !option_gsu_turbo;
+                        // Keep the loader bit clear so the running game stays out of reset.
+                        if (core_running && core_backup_gsu)
+                            core_ctrl(option_gsu_turbo ? SNES_CTRL_GSU_TURBO : 0);
                     }
                     status("Saving options...");
                     if (save_option()) {
@@ -854,7 +855,8 @@ int loadsnes(int rom) {
     overlay(0);		// turn off OSD
 
 loadsnes_snes_end:
-    core_ctrl(0);	// turn off game loading, this starts SNES
+    // Release reset with the saved speed for Super FX games.
+    core_ctrl(core_running && core_backup_gsu && option_gsu_turbo ? SNES_CTRL_GSU_TURBO : 0);
 loadsnes_close_file:
     f_close(&f);
 loadsnes_end:

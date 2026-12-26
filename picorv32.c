@@ -194,7 +194,7 @@ void backup_process();
 
 // (R L X A RT LT DN UP START SELECT Y B)
 // overlay_key_code: 0x84 for SELECT&RIGHT, 0xC for SELECT&START, 0x804 for SELECT/RB
-int joy_choice(int start_line, int len, int *active, int overlay_key_code) {
+int joy_choice_with_gap(int start_line, int len, int *active, int overlay_key_code, int gap) {
    static enum { READY, SELECT_HELD, TOGGLED } hotkey_state;
    if (*active < 0 || *active >= len)
       *active = 0;
@@ -235,10 +235,10 @@ int joy_choice(int start_line, int len, int *active, int overlay_key_code) {
    if ((joy1 & 0x1) || (joy1 & 0x100) || (joy2 & 0x1) || (joy2 & 0x100))
       return 1;      // confirm
 
-   cursor(0, start_line + (*active));
+   cursor(0, start_line + *active + (*active >= gap));
    print(">");
    if (last != *active) {
-      cursor(0, start_line + last);
+      cursor(0, start_line + last + (last >= gap));
       print(" ");
       delay(100);     // button debounce
    }
@@ -246,6 +246,10 @@ int joy_choice(int start_line, int len, int *active, int overlay_key_code) {
    // DEBUG("joy_choice: return\n");
 
    return 0;
+}
+
+int joy_choice(int start_line, int len, int *active, int overlay_key_code) {
+   return joy_choice_with_gap(start_line, len, active, overlay_key_code, len);
 }
 
 void core_ctrl(uint32_t ctrl) {
