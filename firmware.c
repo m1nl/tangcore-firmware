@@ -300,6 +300,7 @@ int load_dir(char *dir, int page, int previous, int *count, bool (*filter)(char 
 int menu_loadrom(int *choice) {
     int page = 0, previous = 0, pages, total;
     int active = 0;
+    bool left_held = false;
     pwd[0] = '/';
     pwd[1] = '\0';
     while (1) {
@@ -324,6 +325,10 @@ int menu_loadrom(int *choice) {
             delay(300);
             while (1) {
                 int r = joy_choice(TOPLINE, file_len, &active, OSD_KEY_CODE);
+                // Require a fresh Left press after paging back to the first page.
+                if (r == 3 && page == 0 && !left_held)
+                    return 1;
+                left_held = r == 3;
                 if (r == 1) {
                     if (strcmp(pwd, "/") == 0 && page == 0 && active == 0) {
                         // return to main menu

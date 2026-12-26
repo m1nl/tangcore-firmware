@@ -222,16 +222,18 @@ int joy_choice_with_gap(int start_line, int len, int *active, int overlay_key_co
    if (!overlay_status() || hotkey_state != READY)
       return 0;
 
+   if ((joy1 & 0x40) || (joy2 & 0x40))
+      return 3;      // previous page
+   if ((joy1 & 0x80) || (joy2 & 0x80))
+      return 2;      // next page
+
    if ((joy1 & 0x10) || (joy2 & 0x10)) {
       if (*active > 0) (*active)--;
    }
    if ((joy1 & 0x20) || (joy2 & 0x20)) {
       if (*active < len-1) (*active)++;
    }
-   if ((joy1 & 0x40) || (joy2 & 0x40))
-      return 3;      // previous page
-   if ((joy1 & 0x80) || (joy2 & 0x80))
-      return 2;      // next page
+
    if ((joy1 & 0x1) || (joy1 & 0x100) || (joy2 & 0x1) || (joy2 & 0x100))
       return 1;      // confirm
 
