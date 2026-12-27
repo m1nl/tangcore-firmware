@@ -24,6 +24,7 @@
 #define reg_spiflash_word  (*(volatile uint32_t*)0x40000074)
 #define reg_spiflash_ctrl  (*(volatile uint32_t*)0x40000078)
 #define reg_cartram_dirty  (*(volatile uint32_t*)0x40000080)
+#define reg_reboot         (*(volatile uint32_t*)0x40000090)
 
 #define reg_romload_data_u8 (*(volatile uint8_t*)0x80000001)
 
@@ -76,6 +77,7 @@ extern void core_data(uint32_t data);   // 3 word (12-byte) header, followed by 
                                         // header #0: map_ctrl, rom_size, ram_size
                                         // header #1: rom_mask
                                         // header #2: ram_mask
+extern _Noreturn void reboot(void);     // Reload the FPGA from SPI flash on supported IcePi boards.
 
 // SPI flash
 extern void spiflash_read(uint32_t addr, uint8_t *buf, int length); // read from SPI flash

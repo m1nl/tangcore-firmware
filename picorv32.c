@@ -261,6 +261,11 @@ extern void core_data(uint32_t data) {
    reg_romload_data = data;
 }
 
+_Noreturn void reboot(void) {
+   reg_reboot = 1;
+   for (;;) {}
+}
+
 /*
  * Needed to prevent the compiler from recognizing memcpy in the
  * body of memcpy and replacing it with a call to memcpy
