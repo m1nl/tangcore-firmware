@@ -1121,7 +1121,8 @@ loadgba_end:
 }
 
 
-// SERV address bit 22 selects SDRAM bank 2 while a ROM load is active.
+// Mega Drive maps WRAM and the full cartridge into SERV memory while loading.
+static uint8_t *const md_rom = (uint8_t *)0x800000;
 static volatile uint32_t *const md_wram = (volatile uint32_t *)0x400000;
 
 // Load a Mega Drive/Genesis ROM.
@@ -1154,32 +1155,10 @@ int loadmd(int rom) {
     core_running = false;
     core_ctrl(1);
     while (left) {
-        // Buffer the header once. Stream all other complete sectors directly.
-        bool first = left == size;
-        bool direct = !first && left >= FF_MAX_SS;
         unsigned int count = left < ROM_READ_CHUNK ? left : ROM_READ_CHUNK;
         unsigned int actual = 0;
-        if (first && count > FF_MAX_SS) count = FF_MAX_SS;
-        if (direct) count -= count % FF_MAX_SS;
-        void *dest = direct ? reg_romload_stream : load_buf;
-        if (f_read(&f, dest, count, &actual) != FR_OK || actual != count)
+        if (f_read(&f, md_rom + (size - left), count, &actual) != FR_OK || actual != count)
             break;
-        if (first && count >= 0x18b) {
-            // MiSTer fmbusy_quirk for Hellfire, Daisenpu/Twin Hawk and Tecmo World Cup.
-            const char *id = load_buf + 0x183;
-            fm_port0 = !memcmp(id, "T-35036 ", 8) || !memcmp(id, "T-25073 ", 8) ||
-                       !memcmp(id, "MK-1137-", 8) || !memcmp(id, "G-4034  ", 8) ||
-                       !memcmp(id, "T-44016 ", 8) || !memcmp(id, "T-44023 ", 8);
-        }
-        if (!direct) {
-            // Pad the last 16-bit word if it doesn't fill the 32-bit data port.
-            for (unsigned int i = 0; i < count; i += 4) {
-                const uint8_t *p = (const uint8_t *)load_buf + i;
-                uint32_t high = i + 2 < count ?
-                    ((uint32_t)p[2] << 16 | (uint32_t)p[3] << 24) : 0xffff0000u;
-                core_data(p[0] | ((uint32_t)p[1] << 8) | high);
-            }
-        }
         left -= count;
         unsigned int total = size - left;
         status("");
@@ -1192,6 +1171,18 @@ int loadmd(int rom) {
         core_ctrl(2); // Abort and hold the console in reset until the next complete load.
         status("ROM read failed");
         return 1;
+    }
+    // Inspect the header in cartridge memory and pad the last half-word.
+    if (size >= 0x18b) {
+        // MiSTer fmbusy_quirk for Hellfire, Daisenpu/Twin Hawk and Tecmo World Cup.
+        const char *id = (const char *)md_rom + 0x183;
+        fm_port0 = !memcmp(id, "T-35036 ", 8) || !memcmp(id, "T-25073 ", 8) ||
+                   !memcmp(id, "MK-1137-", 8) || !memcmp(id, "G-4034  ", 8) ||
+                   !memcmp(id, "T-44016 ", 8) || !memcmp(id, "T-44023 ", 8);
+    }
+    if (size & 2) {
+        md_rom[size] = 0xff;
+        md_rom[size + 1] = 0xff;
     }
     // Keep the console in reset until all 64 KiB of work RAM are clear.
     for (unsigned int i = 0; i < 65536 / sizeof *md_wram; ++i) md_wram[i] = 0;
