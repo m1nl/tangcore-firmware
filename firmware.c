@@ -42,7 +42,8 @@ bool core_backup_gsu;
 #ifndef BACKUP_MAX_SIZE
 #define BACKUP_MAX_SIZE (128 * 1024)
 #endif
-static uint8_t backup_buffer[BACKUP_MAX_SIZE];
+static uint32_t backup_words[(BACKUP_MAX_SIZE + 3) / 4];
+#define backup_buffer ((uint8_t *)backup_words)
 static bool backup_retry;
 #define BACKUP_PATH_SIZE 272
 #define GSU_SAVE_OFFSET 0x7c00
@@ -1125,6 +1126,11 @@ loadgba_end:
 static uint8_t *const md_rom = (uint8_t *)0x800000;
 static volatile uint32_t *const md_wram = (volatile uint32_t *)0x400000;
 
+#define MD_SAVE_SIZE 65536
+static volatile uint32_t *const md_sram = (volatile uint32_t *)0xc00000;
+static volatile uint32_t *const md_mirror = (volatile uint32_t *)0x3f0000;
+static void md_restore(const char *name, unsigned stem_len);
+
 // Load a Mega Drive/Genesis ROM.
 // return 0 if successful
 int loadmd(int rom) {
@@ -1141,6 +1147,9 @@ int loadmd(int rom) {
     strcat(load_fname, "/");
     strcat(load_fname, name);
     if (sd_init() != 0) return 99;
+    // The old mirror is still live. Keep the game running if the flush fails.
+    if (core_running && core_backup_valid && backup_save(core_backup_name, core_backup_size) == 2)
+        return 1;
     if (f_open(&f, load_fname, FA_READ) != FR_OK) {
         status("Cannot open file");
         return 1;
@@ -1153,6 +1162,8 @@ int loadmd(int rom) {
     unsigned int size = f_size(&f), left = size;
     unsigned int fm_port0 = 0;
     core_running = false;
+    core_backup_valid = false;
+    core_backup_size = 0;
     core_ctrl(1);
     while (left) {
         unsigned int count = left < ROM_READ_CHUNK ? left : ROM_READ_CHUNK;
@@ -1184,6 +1195,8 @@ int loadmd(int rom) {
         md_rom[size] = 0xff;
         md_rom[size + 1] = 0xff;
     }
+    // SSF2 uses the same physical space for ROM banks 8 through 15.
+    if (size <= 0x400000) md_restore(name, ext - name);
     // Keep the console in reset until all 64 KiB of work RAM are clear.
     for (unsigned int i = 0; i < 65536 / sizeof *md_wram; ++i) md_wram[i] = 0;
     // Mirror 64 KiB pages at the next power of two, as in MiSTer.
@@ -1233,8 +1246,9 @@ void backup_load(char *name, int size) {
     }
     // Called while the core is held in loading/reset. Always initialize RAM,
     // even when persistence is disabled or restoring the file fails.
-    uint8_t fill = CORE_ID == CORE_GBA ? 0xff : 0;
-    for (int i = 0; i < size; i++) SNES_BSRAM[i] = fill;
+    uint8_t fill = CORE_ID == CORE_SNES ? 0 : 0xff;
+    if (CORE_ID != CORE_MD)
+        for (int i = 0; i < size; i++) SNES_BSRAM[i] = fill;
     if (!option_backup_bsram) return;
     memset(backup_buffer, fill, size);
     result = f_stat("/saves", &info);
@@ -1266,7 +1280,8 @@ void backup_load(char *name, int size) {
         }
         FRESULT close_result = f_close(&f);
         if (result != FR_OK || close_result != FR_OK) goto load_error;
-        for (int i = 0; i < size; i++) SNES_BSRAM[i] = backup_buffer[i];
+        if (CORE_ID != CORE_MD)
+            for (int i = 0; i < size; i++) SNES_BSRAM[i] = backup_buffer[i];
         loaded = true;
     }
     if (!loaded) goto load_error;
@@ -1281,6 +1296,28 @@ void backup_load(char *name, int size) {
 load_error:
     status("Cannot restore save");
     uart_printf("Save restore failed; autosave disabled: %s\n", name);
+}
+
+static void md_restore(const char *name, unsigned stem_len) {
+    core_backup_size = MD_SAVE_SIZE;
+    core_backup_valid = false;
+    if (option_backup_bsram) {
+        // backup_path allows 251 characters including the extension.
+        if (stem_len <= 247) {
+            memcpy(core_backup_name, name, stem_len);
+            strcpy(core_backup_name + stem_len, ".srm");
+            backup_load(core_backup_name, MD_SAVE_SIZE);
+        } else {
+            status("Save name too long");
+        }
+    }
+    // Host writes during loading bypass the game-side mirror FIFO.
+    // Never install a partially read image or the preceding game's data.
+    for (unsigned i = 0; i < MD_SAVE_SIZE / 4; ++i) {
+        uint32_t word = core_backup_valid ? backup_words[i] : 0xffffffffu;
+        md_sram[i] = word;
+        md_mirror[i] = word;
+    }
 }
 
 // return 0: saved, 1: unchanged/disabled, 2: save failure (retry is allowed)
@@ -1300,9 +1337,22 @@ int backup_save(char *name, int size) {
         reg_cartram_dirty = 0;
         gba_dirty_cleared = true;
     }
-    // Use one captured image for both CRC and file data. Without a core pause,
-    // writes during this copy can still produce a snapshot spanning moments.
-    for (int i = 0; i < size; i++) backup_buffer[i] = SNES_BSRAM[i];
+    // Capture once. A running game can still write during the scan.
+    if (CORE_ID == CORE_MD) {
+        if (size != MD_SAVE_SIZE) return 2;
+        // The snapshot doubles as the baseline. Keep retry set until the
+        // replacement succeeds, even if the next scan finds no differences.
+        for (unsigned i = 0; i < MD_SAVE_SIZE / 4; ++i) {
+            uint32_t word = md_mirror[i];
+            if (backup_words[i] != word) {
+                backup_words[i] = word;
+                backup_retry = true;
+            }
+        }
+        if (!backup_retry) return 1;
+    } else {
+        for (int i = 0; i < size; i++) backup_buffer[i] = SNES_BSRAM[i];
+    }
     if (CORE_ID == CORE_SNES) {
         newcrc = backup_crc(backup_buffer, size);
         if (newcrc == snes_bsram_crc16) return 1;
@@ -1360,7 +1410,7 @@ void backup_process() {
             size = 8*1024;
         else
             size = 64*1024;
-    } else if (CORE_ID == CORE_SNES) {
+    } else if (CORE_ID == CORE_SNES || CORE_ID == CORE_MD) {
         if (!option_backup_bsram || core_backup_size == 0)
             return;
         size = core_backup_size;

@@ -5,6 +5,7 @@
 #include <string.h>
 #define CORE_SNES 2
 #define CORE_GBA 3
+#define CORE_MD 4
 #define CRC16 0x8005
 #define BACKUP_MAX_SIZE (128*1024)
 #define BACKUP_PATH_SIZE 272
@@ -17,7 +18,13 @@ typedef enum { FR_OK, FR_DISK_ERR, FR_NO_FILE, FR_NO_PATH } FRESULT;
 typedef struct { int id; unsigned pos, size; } FIL;
 typedef struct { unsigned fsize; } FILINFO;
 #define f_size(f) ((f)->size)
-static uint8_t ram[BACKUP_MAX_SIZE], backup_buffer[BACKUP_MAX_SIZE];
+static uint8_t ram[BACKUP_MAX_SIZE];
+static uint32_t backup_words[BACKUP_MAX_SIZE / 4];
+#define backup_buffer ((uint8_t *)backup_words)
+#define MD_SAVE_SIZE 65536
+static uint32_t md_sram[MD_SAVE_SIZE / 4], md_mirror[MD_SAVE_SIZE / 4];
+static int core_backup_size;
+static char core_backup_name[256];
 static volatile uint8_t *SNES_BSRAM=ram;
 static int CORE_ID=CORE_SNES;
 static bool option_backup_bsram=true, core_backup_valid, core_backup_gsu, backup_retry;
@@ -26,7 +33,9 @@ static uint32_t core_backup_time, dirty;
 static uint32_t backup_success_time;
 static bool backup_has_saved;
 #define reg_cartram_dirty dirty
-static int time_millis(void) { return 100; }
+static bool core_running;
+static uint32_t now = 100;
+static uint32_t time_millis(void) { return now; }
 static void status(char *s) { (void)s; }
 #define uart_printf(...) ((void)0)
 uint16_t gen_crc16(const volatile uint8_t *, int);
@@ -132,5 +141,41 @@ int main(void) {
     option_backup_bsram=false; CORE_ID=CORE_SNES; ram[0]=1;
     backup_load("disabled.srm",13); assert(!core_backup_valid && ram[0]==0);
     backup_load("game.srm",BACKUP_MAX_SIZE+1); assert(!core_backup_valid);
+    setup(); CORE_ID=CORE_MD;
+    md_restore("game.md",4);
+    assert(core_backup_valid && core_backup_size==MD_SAVE_SIZE && !strcmp(core_backup_name,"game.srm"));
+    assert(md_sram[0]==UINT32_MAX && md_mirror[16383]==UINT32_MAX);
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1 && calls_write==0);
+    md_mirror[0]=0x12345678; md_mirror[16383]=0xabcdef01;
+    inject("rename","/saves/game.srm.tmp");
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==2);
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==0); // unchanged snapshot must retry
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1);
+    memset(md_mirror,0,sizeof md_mirror);
+    md_restore("game.md",4);
+    assert(md_sram[0]==0x12345678 && md_sram[16383]==0xabcdef01);
+    assert(!memcmp(md_sram,md_mirror,MD_SAVE_SIZE));
+    inject("close","/saves/game.srm"); md_restore("game.md",4);
+    assert(!core_backup_valid && md_sram[0]==UINT32_MAX && md_mirror[16383]==UINT32_MAX);
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1);
+    md_restore("game.md",4); assert(core_backup_valid);
+    option_backup_bsram=false; md_restore("game.md",4);
+    assert(!core_backup_valid && md_sram[0]==UINT32_MAX && md_mirror[0]==UINT32_MAX);
+    // The timer must use the active ROM's name and ignore untouched games.
+    core_running=true; option_backup_bsram=true;
+    md_restore("other.v2.gen",8);
+    int before=calls_write;
+    now+=10000; backup_process();
+    assert(calls_write==before && lookup("/saves/other.v2.srm")<0);
+    md_mirror[7]=0x1234abcd;
+    now+=9999; backup_process();
+    assert(calls_write==before);
+    ++now; backup_process();
+    int saved=lookup("/saves/other.v2.srm");
+    assert(calls_write==before+1 && saved>=0 && files[saved].size==MD_SAVE_SIZE);
+    assert(!memcmp(files[saved].data,md_mirror,MD_SAVE_SIZE));
+    md_restore("game.md",4);
+    assert(md_sram[0]==0x12345678 && md_sram[7]==UINT32_MAX);
+    puts("PASS: MD mirror, restore, autosave timing, game selection, retry, failed and disabled restore");
     puts("PASS: backup load, snapshot/CRC, GSU range, failed-write retries, replacement and recovery");
 }

@@ -6,7 +6,8 @@ import tempfile
 
 root = Path(__file__).resolve().parent.parent
 source = (root / 'firmware.c').read_text()
-backup = source[source.index('// Use bounded paths'):source.index('\nvoid backup_process()')]
+backup = source[source.index('const int GBA_BACKUP_NONE'):source.index('bool gba_bios_loaded')]
+backup += source[source.index('// Use bounded paths'):source.index('\n#define CRC16')]
 crc = source[source.index('uint16_t gen_crc16('):source.index('\n    return crc;', source.index('uint16_t gen_crc16(')) + len('\n    return crc;\n}')]
 spi = (root / 'spi_sd.c').read_text()
 # Substitute only the MMIO SPI primitives; retain command/block/write logic.
