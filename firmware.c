@@ -1129,7 +1129,7 @@ static volatile uint32_t *const md_wram = (volatile uint32_t *)0x400000;
 #define MD_SAVE_SIZE 65536
 static volatile uint32_t *const md_sram = (volatile uint32_t *)0xc00000;
 static volatile uint32_t *const md_mirror = (volatile uint32_t *)0x3f0000;
-static void md_restore(const char *name, unsigned stem_len);
+static void md_restore(const char *name, unsigned stem_len, uint8_t fill);
 
 // Load a Mega Drive/Genesis ROM.
 // return 0 if successful
@@ -1161,6 +1161,8 @@ int loadmd(int rom) {
     }
     unsigned int size = f_size(&f), left = size;
     unsigned int fm_port0 = 0;
+    bool no_sram = false;
+    uint8_t sram_fill = 0xff;
     core_running = false;
     core_backup_valid = false;
     core_backup_size = 0;
@@ -1190,20 +1192,22 @@ int loadmd(int rom) {
         fm_port0 = !memcmp(id, "T-35036 ", 8) || !memcmp(id, "T-25073 ", 8) ||
                    !memcmp(id, "MK-1137-", 8) || !memcmp(id, "G-4034  ", 8) ||
                    !memcmp(id, "T-44016 ", 8) || !memcmp(id, "T-44023 ", 8);
+        no_sram = !memcmp(id, "T-113016", 8);  // Puggsy probes for writable RAM.
+        if (!memcmp(id, " GM 0000", 8)) sram_fill = 0;  // Sonic 1 Remastered
     }
     if (size & 2) {
         md_rom[size] = 0xff;
         md_rom[size + 1] = 0xff;
     }
     // SSF2 uses the same physical space for ROM banks 8 through 15.
-    if (size <= 0x400000) md_restore(name, ext - name);
+    if (size <= 0x400000 && !no_sram) md_restore(name, ext - name, sram_fill);
     // Keep the console in reset until all 64 KiB of work RAM are clear.
     for (unsigned int i = 0; i < 65536 / sizeof *md_wram; ++i) md_wram[i] = 0;
     // Mirror 64 KiB pages at the next power of two, as in MiSTer.
     unsigned int span = 0x10000;
     while (span < size) span <<= 1;
     unsigned int rom_mask = (span - 1) >> 16;
-    core_ctrl((rom_mask << 8) | (fm_port0 << 2));
+    core_ctrl((rom_mask << 8) | (no_sram << 3) | (fm_port0 << 2));
     core_running = true;
     overlay(0);
     return 0;
@@ -1230,7 +1234,7 @@ static uint16_t backup_crc(const volatile uint8_t *data, int size) {
     return gen_crc16(data, size);
 }
 
-void backup_load(char *name, int size) {
+static void backup_load_filled(char *name, int size, uint8_t fill) {
     char path[BACKUP_PATH_SIZE], previous[BACKUP_PATH_SIZE];
     FIL f;
     FILINFO info;
@@ -1246,7 +1250,6 @@ void backup_load(char *name, int size) {
     }
     // Called while the core is held in loading/reset. Always initialize RAM,
     // even when persistence is disabled or restoring the file fails.
-    uint8_t fill = CORE_ID == CORE_SNES ? 0 : 0xff;
     if (CORE_ID != CORE_MD)
         for (int i = 0; i < size; i++) SNES_BSRAM[i] = fill;
     if (!option_backup_bsram) return;
@@ -1298,7 +1301,11 @@ load_error:
     uart_printf("Save restore failed; autosave disabled: %s\n", name);
 }
 
-static void md_restore(const char *name, unsigned stem_len) {
+void backup_load(char *name, int size) {
+    backup_load_filled(name, size, CORE_ID == CORE_SNES ? 0 : 0xff);
+}
+
+static void md_restore(const char *name, unsigned stem_len, uint8_t fill) {
     core_backup_size = MD_SAVE_SIZE;
     core_backup_valid = false;
     if (option_backup_bsram) {
@@ -1306,15 +1313,16 @@ static void md_restore(const char *name, unsigned stem_len) {
         if (stem_len <= 247) {
             memcpy(core_backup_name, name, stem_len);
             strcpy(core_backup_name + stem_len, ".srm");
-            backup_load(core_backup_name, MD_SAVE_SIZE);
+            backup_load_filled(core_backup_name, MD_SAVE_SIZE, fill);
         } else {
             status("Save name too long");
         }
     }
     // Host writes during loading bypass the game-side mirror FIFO.
     // Never install a partially read image or the preceding game's data.
+    uint32_t blank = fill * 0x01010101u;
     for (unsigned i = 0; i < MD_SAVE_SIZE / 4; ++i) {
-        uint32_t word = core_backup_valid ? backup_words[i] : 0xffffffffu;
+        uint32_t word = core_backup_valid ? backup_words[i] : blank;
         md_sram[i] = word;
         md_mirror[i] = word;
     }

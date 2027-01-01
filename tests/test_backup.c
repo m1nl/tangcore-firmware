@@ -142,7 +142,7 @@ int main(void) {
     backup_load("disabled.srm",13); assert(!core_backup_valid && ram[0]==0);
     backup_load("game.srm",BACKUP_MAX_SIZE+1); assert(!core_backup_valid);
     setup(); CORE_ID=CORE_MD;
-    md_restore("game.md",4);
+    md_restore("game.md",4,0xff);
     assert(core_backup_valid && core_backup_size==MD_SAVE_SIZE && !strcmp(core_backup_name,"game.srm"));
     assert(md_sram[0]==UINT32_MAX && md_mirror[16383]==UINT32_MAX);
     assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1 && calls_write==0);
@@ -152,18 +152,18 @@ int main(void) {
     assert(backup_save(core_backup_name,MD_SAVE_SIZE)==0); // unchanged snapshot must retry
     assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1);
     memset(md_mirror,0,sizeof md_mirror);
-    md_restore("game.md",4);
+    md_restore("game.md",4,0xff);
     assert(md_sram[0]==0x12345678 && md_sram[16383]==0xabcdef01);
     assert(!memcmp(md_sram,md_mirror,MD_SAVE_SIZE));
-    inject("close","/saves/game.srm"); md_restore("game.md",4);
+    inject("close","/saves/game.srm"); md_restore("game.md",4,0xff);
     assert(!core_backup_valid && md_sram[0]==UINT32_MAX && md_mirror[16383]==UINT32_MAX);
     assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1);
-    md_restore("game.md",4); assert(core_backup_valid);
-    option_backup_bsram=false; md_restore("game.md",4);
+    md_restore("game.md",4,0xff); assert(core_backup_valid);
+    option_backup_bsram=false; md_restore("game.md",4,0xff);
     assert(!core_backup_valid && md_sram[0]==UINT32_MAX && md_mirror[0]==UINT32_MAX);
     // The timer must use the active ROM's name and ignore untouched games.
     core_running=true; option_backup_bsram=true;
-    md_restore("other.v2.gen",8);
+    md_restore("other.v2.gen",8,0xff);
     int before=calls_write;
     now+=10000; backup_process();
     assert(calls_write==before && lookup("/saves/other.v2.srm")<0);
@@ -174,8 +174,32 @@ int main(void) {
     int saved=lookup("/saves/other.v2.srm");
     assert(calls_write==before+1 && saved>=0 && files[saved].size==MD_SAVE_SIZE);
     assert(!memcmp(files[saved].data,md_mirror,MD_SAVE_SIZE));
-    md_restore("game.md",4);
+    md_restore("game.md",4,0xff);
     assert(md_sram[0]==0x12345678 && md_sram[7]==UINT32_MAX);
+    // Sonic 1 Remastered starts blank SRAM at zero. Existing saves win.
+    setup(); CORE_ID=CORE_MD;
+    md_restore("sonic.md",5,0);
+    assert(core_backup_valid && md_sram[0]==0 && md_mirror[16383]==0);
+    assert(!memcmp(md_sram,md_mirror,MD_SAVE_SIZE));
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1 && calls_write==0);
+    install("/saves/sonic.srm",contents,sizeof contents);
+    md_restore("sonic.md",5,0);
+    assert(core_backup_valid && !memcmp(md_sram,contents,sizeof contents));
+    for(unsigned i=sizeof contents;i<MD_SAVE_SIZE;i++) assert(((uint8_t *)md_sram)[i]==0);
+    assert(!memcmp(md_sram,md_mirror,MD_SAVE_SIZE));
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1 && calls_write==0);
+    md_mirror[16383]=0x12345678;
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==0);
+    md_restore("sonic.md",5,0);
+    assert(core_backup_valid && md_sram[16383]==0x12345678);
+    inject("close","/saves/sonic.srm"); md_restore("sonic.md",5,0);
+    assert(!core_backup_valid && md_sram[0]==0 && md_mirror[16383]==0);
+    assert(backup_save(core_backup_name,MD_SAVE_SIZE)==1);
+    option_backup_bsram=false;
+    md_sram[0]=md_mirror[0]=UINT32_MAX;
+    md_restore("sonic.md",5,0);
+    assert(!core_backup_valid && md_sram[0]==0 && md_mirror[0]==0);
+    puts("PASS: Sonic zero fill, short and full saves, failed and disabled restore");
     puts("PASS: MD mirror, restore, autosave timing, game selection, retry, failed and disabled restore");
     puts("PASS: backup load, snapshot/CRC, GSU range, failed-write retries, replacement and recovery");
 }
